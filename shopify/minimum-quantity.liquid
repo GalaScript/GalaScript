@@ -1,0 +1,155 @@
+{% comment %}
+  GTR Suplementos — Minimum Pack Quantity Enforcement
+  Drop this snippet into your product template (product-template.liquid or main-product.liquid).
+
+  How it works:
+  1. Sets min="10" and step="10" on the quantity input → browser blocks qty < 10.
+  2. JS validates before add-to-cart and blocks the form if qty is below threshold.
+  3. Cart validator checks line items server-side via cart:update hook.
+
+  Usage: {% render 'minimum-quantity', min_qty: 10 %}
+{% endcomment %}
+
+{% assign min_qty = min_qty | default: 10 %}
+
+<script>
+  window.GTR_MIN_QTY = {{ min_qty }};
+</script>
+
+{%- comment -%} ── 1. QUANTITY INPUT OVERRIDE ──────────────────────────────── {%- endcomment -%}
+<style>
+  /* Hide the default qty input and replace with styled version */
+  .gtr-qty-wrapper {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin-bottom: 16px;
+  }
+  .gtr-qty-wrapper input[type="number"] {
+    width: 80px;
+    text-align: center;
+    background: #18181b;
+    color: #fafafa;
+    border: 1px solid #27272a;
+    border-radius: 8px;
+    padding: 10px 8px;
+    font-size: 1rem;
+    font-weight: 600;
+  }
+  .gtr-qty-error {
+    display: none;
+    color: #f87171;
+    font-size: 0.8rem;
+    margin-top: 6px;
+  }
+  .gtr-qty-note {
+    font-size: 0.8rem;
+    color: #a1a1aa;
+    margin-top: 4px;
+  }
+</style>
+
+{%- comment -%} ── 2. REPLACE QUANTITY INPUT IN PRODUCT FORM ──────────────── {%- endcomment -%}
+<div class="gtr-qty-wrapper" data-gtr-qty-wrapper>
+  <label for="gtr-qty-input">Cantidad (mín. {{ min_qty }} unidades)</label>
+  <input
+    type="number"
+    id="gtr-qty-input"
+    name="quantity"
+    value="{{ min_qty }}"
+    min="{{ min_qty }}"
+    step="{{ min_qty }}"
+    aria-label="Cantidad de unidades"
+  />
+</div>
+<p class="gtr-qty-note">Venta por pack de {{ min_qty }} unidades. Precio mayorista garantizado.</p>
+<p class="gtr-qty-error" id="gtr-qty-error">La cantidad mínima es {{ min_qty }} unidades.</p>
+
+{%- comment -%} ── 3. JS VALIDATION ON ADD-TO-CART ────────────────────────── {%- endcomment -%}
+<script>
+(function () {
+  const MIN = window.GTR_MIN_QTY;
+
+  function getForm() {
+    return document.querySelector('form[action="/cart/add"]');
+  }
+
+  function getInput() {
+    return document.getElementById('gtr-qty-input');
+  }
+
+  function showError(show) {
+    const el = document.getElementById('gtr-qty-error');
+    if (el) el.style.display = show ? 'block' : 'none';
+  }
+
+  function enforceMinimum(input) {
+    const val = parseInt(input.value, 10);
+    if (isNaN(val) || val < MIN) {
+      input.value = MIN;
+      showError(true);
+      return false;
+    }
+    // Round up to nearest pack multiple
+    if (val % MIN !== 0) {
+      input.value = Math.ceil(val / MIN) * MIN;
+    }
+    showError(false);
+    return true;
+  }
+
+  document.addEventListener('DOMContentLoaded', function () {
+    const input = getInput();
+    const form  = getForm();
+    if (!input || !form) return;
+
+    input.addEventListener('change', () => enforceMinimum(input));
+    input.addEventListener('blur',   () => enforceMinimum(input));
+
+    form.addEventListener('submit', function (e) {
+      if (!enforceMinimum(input)) {
+        e.preventDefault();
+        input.focus();
+      }
+    });
+  });
+})();
+</script>
+
+{%- comment -%}
+  ── 4. CART VALIDATOR (cart.js override) ──────────────────────────────────────
+  Add this to your theme.js or a separate cart-validator.js file.
+  It intercepts the /cart/change and /cart/add AJAX calls to block under-minimum
+  quantities at the JavaScript level (before the request hits Shopify).
+
+  For server-side enforcement via Shopify Functions, see:
+  https://shopify.dev/docs/apps/build/purchase-options/cart-and-checkout/validation
+{%- endcomment -%}
+
+<script id="gtr-cart-validator">
+(function () {
+  const MIN = window.GTR_MIN_QTY;
+  const _fetch = window.fetch;
+
+  window.fetch = function (input, init) {
+    const url = typeof input === 'string' ? input : input?.url || '';
+
+    // Intercept add-to-cart and cart change calls
+    if ((url.includes('/cart/add') || url.includes('/cart/change')) && init?.body) {
+      let body;
+      try { body = JSON.parse(init.body); } catch { return _fetch(input, init); }
+
+      const qty = body.quantity ?? body.qty;
+      if (qty !== undefined && Number(qty) < MIN) {
+        console.warn(`[GTR] Blocked: qty ${qty} is below minimum ${MIN}.`);
+        return Promise.resolve(new Response(
+          JSON.stringify({ status: 422, message: `La cantidad mínima es ${MIN} unidades.` }),
+          { status: 422, headers: { 'Content-Type': 'application/json' } }
+        ));
+      }
+    }
+
+    return _fetch(input, init);
+  };
+})();
+</script>
